@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>VOX</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:Arial,Helvetica,sans-serif;-webkit-tap-highlight-color:transparent}
+  #c{position:fixed;left:50%;top:46%;width:min(46vw,46vh,240px);height:min(46vw,46vh,240px);transform:translate(-50%,-50%);border-radius:50%;border:0;background:#fff;cursor:pointer;touch-action:manipulation;padding:0;transition:transform .15s,opacity .3s}
+  #c.listen{animation:breath 1.4s ease-in-out infinite}
+  #c.rec{background:#fff;animation:pulse 1s infinite}
+  #c.busy{opacity:.35}
+  @keyframes breath{0%,100%{transform:translate(-50%,-50%) scale(1)}50%{transform:translate(-50%,-50%) scale(.93)}}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,255,255,.7)}70%{box-shadow:0 0 0 40px rgba(255,255,255,0)}100%{box-shadow:0 0 0 0 rgba(255,255,255,0)}}
+  #msg{position:fixed;left:0;right:0;bottom:9vh;text-align:center;color:#888;font-size:15px;padding:0 20px}
+  #n{position:fixed;left:0;right:0;top:14px;text-align:center;color:#444;font-size:12px;letter-spacing:2px}
+</style>
+</head>
+<body>
+<div id="n"></div>
+<button id="c" aria-label="Rond blanc"></button>
+<div id="msg">Touche le rond blanc.</div>
+<script>
+(function(){
+"use strict";
+var VDB='https://catharsis-jeu-default-rtdb.firebaseio.com/vox';
+var VMAX=10, KEEP=30;
+var c=document.getElementById('c'),msg=document.getElementById('msg'),nEl=document.getElementById('n');
+var state='idle'; // idle | listen | rec | save
+var list={};      // vid -> {t,dur}
+var mine={};try{mine=JSON.parse(localStorage.getItem('vox_mine')||'{}')}catch(x){}
+function saveMine(){try{localStorage.setItem('vox_mine',JSON.stringify(mine))}catch(x){}}
+function say(t){msg.textContent=t}
+function setState(s){state=s;c.className=(s==='listen'?'listen':s==='rec'?'rec':s==='save'?'busy':'')}
+function count(){var k=Object.keys(list).length;nEl.textContent=k?(k+' message'+(k>1?'s':'')):''}
+function poll(){
+  return fetch(VDB+'/voices.json?orderBy="t"&limitToLast='+KEEP).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){
+    var o={};if(d)for(var k in d){if(d[k]&&d[k].t)o[k]={t:d[k].t,dur:+d[k].dur||0}}
+    list=o;count();
+  }).catch(function(){});
+}
+setInterval(poll,6000);poll();
+
+/* ---- écouter un message laissé par quelqu'un d'autre ---- */
+var player=new Audio();player.volume=0.9;
+var skipListen=null;
+function pickOther(){
+  var ids=Object.keys(list).filter(function(v){return !mine[v]});
+  if(!ids.length)return null;
+  return ids[Math.floor(Math.random()*ids.length)];
+}
+function listenThenRecord(){
+  var vid=pickOther();
+  if(!vid){startRec();return}
+  setState('listen');say('Tu écoutes un message… touche pour passer.');
+  var done=false;
+  function next(){if(done)return;done=true;skipListen=null;player.onended=player.onerror=null;try{player.pause()}catch(x){}startRec()}
+  skipListen=next;
+  fetch(VDB+'/voiceauds/'+vid+'.json').then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(a){
+    if(done)return;
+    if(typeof a!=='string'||a.indexOf('data:audio/')!==0)throw 0;
+    player.src=a;player.onended=next;player.onerror=next;
+    var p=player.play();if(p&&p.catch)p.catch(next);
+  }).catch(function(){next()});
+}
+
+/* ---- enregistrer le sien ---- */
+var mr=null,chunks=[],stream=null,recTO=null,recStart=0,micDenied=false;
+var canAudio=!!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia&&window.MediaRecorder);
+function startRec(){
+  if(!canAudio){setState('idle');say('Ce navigateur ne peut pas enregistrer.');return}
+  navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}}).then(function(stm){
+    stream=stm;
+    var opts={audioBitsPerSecond:16000},cand=['audio/webm;codecs=opus','audio/webm','audio/mp4'];
+    for(var i=0;i<cand.length;i++){try{if(MediaRecorder.isTypeSupported(cand[i])){opts.mimeType=cand[i];break}}catch(x){}}
+    try{mr=new MediaRecorder(stm,opts)}catch(x){try{mr=new MediaRecorder(stm)}catch(y){mr=null}}
+    if(!mr){release();setState('idle');say('Enregistrement impossible.');return}
+    chunks=[];
+    mr.ondataavailable=function(e){if(e.data&&e.data.size)chunks.push(e.data)};
+    mr.onstop=function(){
+      var blob=new Blob(chunks,{type:mr.mimeType||'audio/webm'});
+      var dur=Math.min(12,Math.max(1,Math.round((Date.now()-recStart)/1000)));
+      release();upload(blob,dur);
+    };
+    recStart=Date.now();
+    try{mr.start()}catch(x){release();setState('idle');say('Enregistrement impossible.');return}
+    setState('rec');say('Parle. Touche pour finir ('+VMAX+' s max).');
+    recTO=setTimeout(stopRec,VMAX*1000);
+  }).catch(function(){setState('idle');say('Micro refusé. Autorise-le puis retouche.')});
+}
+function release(){if(stream){stream.getTracks().forEach(function(t){t.stop()});stream=null}}
+function stopRec(){
+  clearTimeout(recTO);
+  if(mr&&mr.state!=='inactive'){setState('save');say('Envoi…');try{mr.stop()}catch(x){setState('idle')}}
+}
+function del(vid){
+  fetch(VDB+'/voices/'+vid+'.json',{method:'DELETE'}).catch(function(){});
+  fetch(VDB+'/voiceauds/'+vid+'.json',{method:'DELETE'}).catch(function(){});
+}
+function upload(blob,dur){
+  if(!blob||!blob.size||blob.size>44000){setState('idle');say(blob&&blob.size?'Trop long, réessaie plus court.':'Rien enregistré.');return}
+  var fr=new FileReader();
+  fr.onload=function(){
+    var u=String(fr.result||'');
+    if(u.indexOf('data:audio/')!==0){var p=u.split(',');if(p.length<2){setState('idle');say('Envoi raté.');return}u='data:audio/webm;base64,'+p[1]}
+    var vid='m'+Date.now().toString(36)+Math.floor(Math.random()*1e6).toString(36);
+    fetch(VDB+'/voiceauds/'+vid+'.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(u)})
+    .then(function(r){if(!r.ok)throw 0;
+      return fetch(VDB+'/voices/'+vid+'.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({txt:'',t:{'.sv':'timestamp'},dur:dur})})})
+    .then(function(r){if(!r.ok)throw 0;
+      mine[vid]=1;saveMine();list[vid]={t:Date.now(),dur:dur};count();
+      setState('idle');say('Ton message est laissé. Les autres l’entendront.');
+      // garde les KEEP derniers messages
+      fetch(VDB+'/voices.json?orderBy="t"').then(function(r){return r.ok?r.json():null}).then(function(d){
+        if(!d)return;var ids=Object.keys(d).sort(function(a,b){return (d[a].t||0)-(d[b].t||0)});
+        ids.slice(0,Math.max(0,ids.length-KEEP)).forEach(function(v){if(v!==vid)del(v)});
+      }).catch(function(){});
+    }).catch(function(){setState('idle');say('Envoi refusé, réessaie.')});
+  };
+  fr.onerror=function(){setState('idle');say('Envoi raté.')};
+  fr.readAsDataURL(blob);
+}
+
+c.addEventListener('click',function(){
+  if(state==='idle')listenThenRecord();
+  else if(state==='listen'&&skipListen)skipListen();
+  else if(state==='rec')stopRec();
+});
+window.__vox={state:function(){return state},list:function(){return list}};
+})();
+</script>
+</body>
+</html>
