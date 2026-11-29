@@ -79,6 +79,7 @@ function flash(m){live.textContent=m;live.style.color='#e77';clearTimeout(flashT
 var voices=new Map(); // vid -> {txt,t,dur,aud,local}
 var voiceEl=new Audio();
 try{voiceEl.preservesPitch=false;voiceEl.mozPreservesPitch=false;voiceEl.webkitPreservesPitch=false;}catch(x){}
+voiceEl.defaultPlaybackRate=PITCH;
 voiceEl.playbackRate=PITCH;
 voiceEl.volume=0.6; // volume modéré
 var playingVid=null,lastVid=null,soundOn=false;
@@ -103,6 +104,7 @@ function pump(){
   var vid=order[idx][0],v=order[idx][1];
   playingVid=vid;
   voiceEl.src=v.aud;
+  voiceEl.playbackRate=PITCH; // le chargement d'un src remet le taux à 1 sinon
   try{voiceEl.currentTime=0;}catch(x){}
   var pr=voiceEl.play();
   if(pr&&pr.catch)pr.catch(function(){playingVid=null});
