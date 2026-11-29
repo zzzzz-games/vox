@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>VOX</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:Arial,Helvetica,sans-serif;color:#fff;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+  #sky{position:fixed;left:0;right:0;top:0;height:64%}
+  .ci{position:absolute;width:0;height:0}
+  .ci button.o{position:absolute;left:-30px;top:-30px;width:60px;height:60px;border-radius:50%;border:0;background:#fff;padding:0;cursor:pointer;touch-action:manipulation;animation:fl 7s ease-in-out infinite}
+  .ci.on button.o{animation:talk .7s ease-in-out infinite}
+  .ci .nm{position:absolute;left:-60px;width:120px;top:36px;text-align:center;font-size:13px;color:#bbb;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ci .x{position:absolute;left:18px;top:-38px;width:22px;height:22px;border-radius:50%;border:1px solid #555;background:#000;color:#aaa;font:12px Arial;line-height:20px;padding:0;cursor:pointer}
+  @keyframes fl{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+  @keyframes talk{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(255,255,255,.6)}50%{transform:scale(1.18);box-shadow:0 0 0 14px rgba(255,255,255,0)}}
+  #bot{position:fixed;left:0;right:0;bottom:0;height:36%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
+  #name{background:#000;border:0;border-bottom:1px solid #555;color:#fff;font:18px Arial;text-align:center;width:min(60vw,240px);padding:6px;outline:none;border-radius:0}
+  #name::placeholder{color:#666}
+  #hold{width:96px;height:96px;border-radius:50%;border:2px solid #fff;background:#000;color:#fff;font:14px Arial;letter-spacing:1px;cursor:pointer;touch-action:none;padding:0;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+  #hold.on{background:#fff;color:#000;animation:pulse 1s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,255,255,.7)}70%{box-shadow:0 0 0 28px rgba(255,255,255,0)}100%{box-shadow:0 0 0 0 rgba(255,255,255,0)}}
+  #msg{color:#777;font-size:13px;min-height:16px;text-align:center;padding:0 16px}
+</style>
+</head>
+<body>
+<div id="sky"></div>
+<div id="bot">
+  <input id="name" maxlength="14" placeholder="ton nom" autocomplete="off">
+  <button id="hold">maintiens</button>
+  <div id="msg">Maintiens le rond pour parler. Touche un cercle pour l’écouter.</div>
+</div>
+<script>
+(function(){
+"use strict";
+var DB='https://catharsis-jeu-default-rtdb.firebaseio.com/vox';
+var MAXS=8, KEEP=40;
+var sky=document.getElementById('sky'),hold=document.getElementById('hold'),msg=document.getElementById('msg'),nameIn=document.getElementById('name');
+try{nameIn.value=localStorage.getItem('vox_name')||''}catch(x){}
+var mine={};try{mine=JSON.parse(localStorage.getItem('vox_c_mine')||'{}')}catch(x){}
+function saveMine(){try{localStorage.setItem('vox_c_mine',JSON.stringify(mine))}catch(x){}}
+function say(t){msg.textContent=t}
+var items={}, els={}, cache={};
+function hash(s){var h=2166136261;for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
+function pos(id){var h=hash(id);return [10+(h%800)/10, 14+((h>>>10)%640)/10]}
+function render(){
+  for(var id in els){if(!items[id]){sky.removeChild(els[id]);delete els[id]}}
+  for(var id in items){
+    if(els[id])continue;
+    var p=pos(id),d=document.createElement('div');d.className='ci';
+    d.style.left=p[0]+'%';d.style.top=p[1]+'%';d.dataset.id=id;
+    var b=document.createElement('button');b.className='o';b.setAttribute('aria-label',items[id].n);
+    var nm=document.createElement('div');nm.className='nm';nm.textContent=items[id].n;
+    b.style.animationDelay=(-(hash(id)%70)/10)+'s';
+    d.appendChild(b);d.appendChild(nm);
+    if(mine[id]){var x=document.createElement('button');x.className='x';x.textContent='×';x.setAttribute('aria-label','Supprimer');x.dataset.del=id;d.appendChild(x)}
+    b.dataset.play=id;
+    sky.appendChild(d);els[id]=d;
+  }
+}
+function poll(){
+  return fetch(DB+'/circles.json?orderBy="t"&limitToLast='+KEEP).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){
+    var o={};if(d)for(var k in d){var m=d[k];if(m&&m.t&&typeof m.n==='string')o[k]={n:m.n,t:m.t,dur:+m.dur||0}}
+    items=o;render();
+  }).catch(function(){});
+}
+setInterval(poll,5000);poll();
+
+/* ---- écoute + "discussion" entre deux cercles ---- */
+var player=new Audio();player.volume=0.9;
+var cur=null,queue=[],lastId=null,lastEnd=0;
+function mark(id,on){if(els[id]){if(on)els[id].classList.add('on');else els[id].classList.remove('on')}}
+function getAud(id){
+  if(cache[id])return Promise.resolve(cache[id]);
+  return fetch(DB+'/circleaud/'+id+'.json').then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(a){
+    if(typeof a!=='string'||a.indexOf('data:audio/')!==0)throw 0;cache[id]=a;return a});
+}
+function playNext(){
+  if(cur){mark(cur,false);cur=null}
+  if(!queue.length){lastEnd=Date.now();return}
+  var id=queue.shift();cur=id;lastId=id;mark(id,true);
+  getAud(id).then(function(a){
+    if(cur!==id)return;
+    player.onended=player.onerror=function(){lastEnd=Date.now();setTimeout(function(){if(cur===id)playNext()},350)};
+    player.src=a;var p=player.play();if(p&&p.catch)p.catch(function(){if(cur===id)playNext()});
+  }).catch(function(){if(cur===id)playNext()});
+}
+function stopAll(){queue=[];player.onended=player.onerror=null;try{player.pause()}catch(x){}if(cur){mark(cur,false);cur=null}}
+function tapCircle(id){
+  if(cur===id&&!queue.length){stopAll();return}
+  if(cur&&cur!==id){queue=[id,cur,id];say('Les deux cercles se répondent.');return}
+  if(!cur&&lastId&&lastId!==id&&items[lastId]&&Date.now()-lastEnd<20000){queue=[id,lastId,id];say('Les deux cercles se répondent.');playNext();return}
+  queue=[id];playNext();
+}
+function del(id){
+  fetch(DB+'/circles/'+id+'.json',{method:'DELETE'}).catch(function(){});
+  fetch(DB+'/circleaud/'+id+'.json',{method:'DELETE'}).catch(function(){});
+  delete items[id];delete mine[id];delete cache[id];saveMine();render();
+}
+sky.addEventListener('click',function(e){
+  var t=e.target;
+  if(t.dataset&&t.dataset.del){del(t.dataset.del);say('Message supprimé.');return}
+  if(t.dataset&&t.dataset.play)tapCircle(t.dataset.play);
+});
+
+/* ---- enregistrer en restant appuyé (ou en touchant : début / fin) ---- */
+var mr=null,chunks=[],stream=null,recTO=null,idleTO=null,t0=0,holding=false,starting=false,busy=false,toggleMode=false,downAt=0;
+var UA=navigator.userAgent||'';
+var inApp=/FBAN|FBAV|FB_IAB|Messenger|Instagram|Line\/|; wv\)/i.test(UA);
+var canAudio=!!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia&&window.MediaRecorder);
+function err(t){say(t);msg.style.color='#fff'}
+function ok(t){say(t);msg.style.color=''}
+function micError(e){
+  var n=e&&e.name||'';
+  if(n==='NotAllowedError'||n==='SecurityError'||n==='PermissionDeniedError')
+    err('Micro refusé. Autorise le micro pour ce site dans les réglages du navigateur'+(inApp?' ou ouvre le lien dans Chrome (menu ⋮ › Ouvrir dans le navigateur).':'.'));
+  else if(n==='NotFoundError'||n==='DevicesNotFoundError')err('Aucun micro détecté sur cet appareil.');
+  else if(n==='NotReadableError'||n==='TrackStartError'||n==='AbortError')err('Le micro est utilisé par une autre appli. Ferme-la et réessaie.');
+  else err('Micro indisponible'+(inApp?' dans ce navigateur intégré. Ouvre le lien dans Chrome (menu ⋮ › Ouvrir dans le navigateur).':'.'));
+}
+if(!canAudio)err('Ce navigateur ne peut pas enregistrer'+(inApp?' (navigateur intégré). Ouvre le lien dans Chrome (menu ⋮ › Ouvrir dans le navigateur).':'. Essaie avec Chrome.'));
+function dropStream(){if(stream){stream.getTracks().forEach(function(t){t.stop()});stream=null}}
+function keepWarm(){clearTimeout(idleTO);idleTO=setTimeout(dropStream,90000)}
+document.addEventListener('visibilitychange',function(){if(document.hidden){dropStream();if(mr&&mr.state!=='inactive')finish()}});
+function getStream(){
+  if(stream&&stream.active&&stream.getAudioTracks().some(function(t){return t.readyState==='live'}))return Promise.resolve(stream);
+  dropStream();
+  return navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}}).catch(function(e){
+    if(e&&e.name==='OverconstrainedError')return navigator.mediaDevices.getUserMedia({audio:true});throw e;
+  }).then(function(s){stream=s;return s});
+}
+function pickType(){
+  var c=['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus'];
+  for(var i=0;i<c.length;i++){try{if(MediaRecorder.isTypeSupported(c[i]))return c[i]}catch(x){}}
+  return '';
+}
+function setOn(v){if(v)hold.classList.add('on');else hold.classList.remove('on')}
+function begin(){
+  if(!canAudio||busy||starting||mr)return;
+  stopAll();holding=true;starting=true;toggleMode=false;downAt=Date.now();setOn(true);
+  ok('Autorise le micro si le navigateur le demande…');
+  getStream().then(function(stm){
+    starting=false;
+    var o={audioBitsPerSecond:16000},mt=pickType();if(mt)o.mimeType=mt;
+    var m;try{m=new MediaRecorder(stm,o)}catch(x){try{m=new MediaRecorder(stm)}catch(y){m=null}}
+    if(!m){holding=false;setOn(false);err('Enregistrement impossible dans ce navigateur.');return}
+    mr=m;chunks=[];
+    m.ondataavailable=function(e){if(e.data&&e.data.size)chunks.push(e.data)};
+    m.onerror=function(){mr=null;holding=false;setOn(false);err('Erreur d’enregistrement, réessaie.')};
+    m.onstop=function(){
+      var dur=Math.max(0,(Date.now()-t0)/1000),blob=new Blob(chunks,{type:(m.mimeType||mt||'audio/webm').split(';')[0]+(/opus/.test(m.mimeType||mt||'')?';codecs=opus':'')});
+      mr=null;setOn(false);keepWarm();
+      if(dur<0.6){ok('Trop court. Maintiens (ou touche, parle, retouche).');return}
+      send(blob,Math.min(10,Math.max(1,Math.round(dur))));
+    };
+    t0=Date.now();
+    try{m.start(250)}catch(x){mr=null;holding=false;setOn(false);err('Enregistrement impossible.');return}
+    // doigt déjà levé pendant la demande de permission : on passe en mode "touche pour finir"
+    if(!holding)toggleMode=true;
+    ok(toggleMode?'Parle… touche le rond pour finir.':'Parle… relâche pour finir.');
+    clearTimeout(recTO);recTO=setTimeout(finish,MAXS*1000);
+  }).catch(function(e){starting=false;holding=false;toggleMode=false;setOn(false);micError(e)});
+}
+function finish(){
+  holding=false;clearTimeout(recTO);
+  if(mr&&mr.state!=='inactive'){try{mr.stop()}catch(x){mr=null;setOn(false);err('Erreur d’enregistrement, réessaie.')}}
+  else if(!starting){setOn(false)}
+}
+function down(e){
+  if(e&&e.preventDefault)e.preventDefault();
+  if(mr&&toggleMode){finish();return}      // 2e toucher : on termine
+  begin();
+}
+function up(e){
+  if(e&&e.preventDefault)e.preventDefault();
+  if(toggleMode)return;
+  if(starting){holding=false;return}        // relâché pendant la permission : on continuera en mode toucher
+  if(mr&&Date.now()-downAt<450){toggleMode=true;holding=false;ok('Parle… touche le rond pour finir.');return} // simple toucher
+  finish();
+}
+var fired=0;
+function once(f){return function(e){var n=Date.now();if(n-fired<80&&e.type.indexOf('touch')===0)return;if(e.type.indexOf('pointer')===0)fired=n;f(e)}}
+hold.addEventListener('pointerdown',once(function(e){try{hold.setPointerCapture(e.pointerId)}catch(x){}down(e)}));
+hold.addEventListener('pointerup',once(up));
+hold.addEventListener('pointercancel',once(function(e){if(!toggleMode&&mr&&!starting)finish();else if(starting)holding=false}));
+if(!window.PointerEvent){hold.addEventListener('touchstart',down,{passive:false});hold.addEventListener('touchend',up,{passive:false});hold.addEventListener('mousedown',down);hold.addEventListener('mouseup',up)}
+['contextmenu','selectstart','dragstart'].forEach(function(n){document.addEventListener(n,function(e){if(!(e.target&&(e.target===nameIn||e.target.tagName==='TEXTAREA')))e.preventDefault()})});
+function send(blob,dur){
+  if(!blob||!blob.size||blob.size>44000){say(blob&&blob.size>44000?'Trop lourd, réessaie plus court.':'Rien enregistré.');return}
+  var nm=(nameIn.value||'').replace(/\s+/g,' ').trim().slice(0,14)||'anonyme';
+  try{localStorage.setItem('vox_name',nameIn.value||'')}catch(x){}
+  busy=true;ok('Envoi…');
+  var fr=new FileReader();
+  fr.onload=function(){
+    var u=String(fr.result||'');
+    if(u.indexOf('data:audio/')!==0){var p=u.split(',');if(p.length<2){busy=false;say('Envoi raté.');return}u='data:audio/webm;base64,'+p[1]}
+    var id='c'+Date.now().toString(36)+Math.floor(Math.random()*1e6).toString(36);
+    fetch(DB+'/circleaud/'+id+'.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(u)})
+    .then(function(r){if(!r.ok)throw 0;
+      return fetch(DB+'/circles/'+id+'.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({n:nm,t:{'.sv':'timestamp'},dur:dur})})})
+    .then(function(r){if(!r.ok)throw 0;
+      mine[id]=1;saveMine();cache[id]=u;items[id]={n:nm,t:Date.now(),dur:dur};render();busy=false;
+      say('Ton cercle est en haut. Touche × pour le supprimer.');
+      fetch(DB+'/circles.json?orderBy="t"').then(function(r){return r.ok?r.json():null}).then(function(d){
+        if(!d)return;var ids=Object.keys(d).sort(function(a,b){return (d[a].t||0)-(d[b].t||0)});
+        ids.slice(0,Math.max(0,ids.length-KEEP)).forEach(function(v){if(v!==id){fetch(DB+'/circles/'+v+'.json',{method:'DELETE'});fetch(DB+'/circleaud/'+v+'.json',{method:'DELETE'})}});
+      }).catch(function(){});
+    }).catch(function(){busy=false;say('Envoi refusé, réessaie.')});
+  };
+  fr.onerror=function(){busy=false;say('Envoi raté.')};
+  fr.readAsDataURL(blob);
+}
+window.__v={n:function(){return Object.keys(items).length},cur:function(){return cur},q:function(){return queue.slice()}};
+})();
+</script>
+<script>
+/* v156 : encart "une idee pour ameliorer le jeu ?" sur l'ecran titre. Ecrit un commentaire anonyme (texte 3-300 car., sans lien, 1 toutes les 30 s par appareil, 1 toutes les 3 s au total cote serveur) dans Firebase /fb. Lecture impossible pour le public (reservee au proprietaire via la console Firebase). Aucune donnee personnelle envoyee : seulement le texte, le nom du jeu et l'heure. */
+(function () {
+  const DB = 'https://catharsis-jeu-default-rtdb.firebaseio.com', GAME = 'vox-cercles';
+  const st = document.createElement('style');
+  st.textContent = '#fbBtn{position:fixed;right:6px;top:6px;z-index:9;font:11px Arial,sans-serif;padding:5px 9px;background:rgba(0,0,0,.6);color:#aaa;border:1px solid #555;border-radius:14px;display:block;touch-action:manipulation}' +
+    '#fbBox{position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.75);display:none;align-items:flex-start;justify-content:center;overflow:auto;padding-top:8px}' +
+    '#fbBox>div{background:#000;color:#fff;border:2px solid #fff;border-radius:4px;padding:12px;width:min(92vw,420px);font-family:sans-serif}' +
+    '#fbBox h2{margin:0 0 6px;font-size:16px}#fbBox p{font-size:12px;color:#ccc;margin:4px 0}' +
+    '#fbBox textarea,#fbBox{user-select:text;-webkit-user-select:text}#fbBox textarea{box-sizing:border-box;width:100%;height:90px;font-size:15px;background:#111;color:#fff;border:2px solid #fff;border-radius:3px;padding:8px}' +
+    '#fbBox button{padding:10px;font-size:15px;font-weight:bold;background:#000;color:#fff;border:2px solid #fff;border-radius:3px;margin:6px 6px 0 0}#fbBox button.g{background:#14a33a}#fbBox .s{font-size:13px;color:#4cff6a;min-height:16px;margin-top:6px}';
+  document.head.appendChild(st);
+  const btn = document.createElement('button'); btn.id = 'fbBtn'; btn.textContent = 'Une idée pour améliorer le jeu ?'; document.body.appendChild(btn);
+  const box = document.createElement('div'); box.id = 'fbBox';
+  box.innerHTML = '<div><h2>Une idée pour améliorer le jeu ?</h2><p>Écris ton idée ou ce qui ne va pas. Anonyme : ne mets pas ton nom ni d\'infos personnelles. Pas de liens. 300 caractères max.</p>' +
+    '<textarea id="fbT" maxlength="300" placeholder="Ton commentaire…"></textarea><div class="s" id="fbS"></div><button class="g" id="fbSend">ENVOYER</button><button id="fbX">FERMER</button></div>';
+  document.body.appendChild(box);
+  const stop = e => e.stopPropagation();
+  for (const el of [btn, box]) for (const ev of ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup', 'click', 'keydown', 'keyup', 'keypress']) el.addEventListener(ev, stop);
+  const S = m => { document.getElementById('fbS').textContent = m; };
+  btn.onclick = () => { box.style.display = 'flex'; S(''); };
+  document.getElementById('fbX').onclick = () => { box.style.display = 'none'; };
+  let busy = false;
+  document.getElementById('fbSend').onclick = async () => {
+    if (busy) return; const t = document.getElementById('fbT').value.trim();
+    if (t.length < 3) { S('Écris au moins quelques mots.'); return; }
+    if (/(https?:|www\.)/i.test(t)) { S('Pas de liens, merci.'); return; }
+    let last = 0; try { last = +localStorage.getItem('fbLast') || 0; } catch (e) { }
+    if (Date.now() - last < 30000) { S('Attends un peu avant de renvoyer un commentaire.'); return; }
+    busy = true; S('Envoi…');
+    try {
+      const id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), body = { fl: { '.sv': 'timestamp' } }; body['fb/' + id] = { m: t.slice(0, 300), g: GAME, t: { '.sv': 'timestamp' } };
+      const r = await fetch(DB + '/.json', { method: 'PATCH', body: JSON.stringify(body) });
+      if (!r.ok) throw 0; try { localStorage.setItem('fbLast', String(Date.now())); } catch (e) { }
+      document.getElementById('fbT').value = ''; S('Merci ! Ton commentaire est envoyé.');
+    } catch (e) { S('Pas envoyé (réseau ou trop de messages en même temps). Réessaie dans un instant.'); }
+    busy = false;
+  };
+  setInterval(() => { btn.style.display = box.style.display !== 'flex' ? 'block' : 'none'; }, 300);
+})();
+
+</script>
+</body>
+</html>
