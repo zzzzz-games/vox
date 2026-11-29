@@ -108,6 +108,9 @@ function pump(){
   try{voiceEl.currentTime=0;}catch(x){}
   var pr=voiceEl.play();
   if(pr&&pr.catch)pr.catch(function(){playingVid=null});
+  setTimeout(function(){ // relance si le navigateur a calé au démarrage
+    if(playingVid===vid&&voiceEl.paused){var p2=voiceEl.play();if(p2&&p2.catch)p2.catch(function(){})}
+  },1200);
 }
 voiceEl.onended=function(){lastVid=playingVid;playingVid=null;setTimeout(pump,2000)}; // pause entre les voix
 voiceEl.onerror=function(){lastVid=playingVid;playingVid=null;setTimeout(pump,2000)};
